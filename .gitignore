@@ -1,0 +1,29 @@
+# Local tool and editor state (not part of the project)
+.claude/
+.superpowers/
+/.codex-tmp/
+/.codex-qa/
+/tmp/
+
+# Python caches and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# gem5's default output folder (every runner writes to its own results folder)
+/m5out/
+
+# Local credentials
+.env
+.env.*
+!.env.example
+
+# Course material that is not part of this project
+/HW*/
+/lecture slides/
+/midterm/
+/Content/
+/PlayerOptions/
+/Resources/
