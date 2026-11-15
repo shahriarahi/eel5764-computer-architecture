@@ -1,0 +1,540 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+\usepackage{tikz}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figures/}}
+\newcommand{\cpl}{cycles per probed line}
+
+\begin{document}
+
+\title{Evaluating LLC Way Partitioning as a Defense Against Simulated Cross-Core AES Cache Contention}
+
+\author{
+\IEEEauthorblockN{%
+  \makebox[0.26\textwidth][c]{Shahriar Ahmed}%
+  \makebox[0.26\textwidth][c]{Khan Thamid Hasan}%
+  \makebox[0.26\textwidth][c]{Md Touhidul Islam}}
+\IEEEauthorblockA{%
+  \makebox[0.26\textwidth][c]{UFID: 15988575}%
+  \makebox[0.26\textwidth][c]{UFID: 17308681}%
+  \makebox[0.26\textwidth][c]{UFID: 72812697}\\[0.6em]
+  EEL 5764 Computer Architecture, Fall 2026 --- Group 18\\
+  Department of Electrical and Computer Engineering, University of Florida}
+}
+
+\maketitle
+
+% =====================================================================
+\begin{abstract}
+We evaluate, entirely in gem5, whether disjoint way partitioning of a shared 16-way last-level cache (LLC) defends against cross-core cache contention. Core~0 runs a Prime+Probe-style monitor whose depth $A$ matches its allocation; core~1 runs an educational T-table AES-128 workload with public inputs. Following our accepted proposal, each $A/(16-A)$ partition ($A=1,\dots,8$) is paired with an unpartitioned control of the same depth across three public plaintext seeds and judged by the maximum per-set signal-to-noise ratio (SNR) against a shuffled-label null. \emph{Part~1:} the way masks are enforced exactly and cost at most 0.029\% in IPC, but all 24 controls and all 24 partitioned runs remain individually significant, so there is no collapse point: way partitioning does not hide AES activity from this monitor, which retains 70\%--100\% of its hit-latency signal. \emph{Part~2 (beyond the proposal):} an ablation traces the surviving signal to the shared L1-to-LLC crossbar request layer and the LLC's shared response queue. In simulation, adding request time slots and per-domain LLC response queues passes the proposal's criterion at every allocation, and the monitor's probe log is byte-identical with an AES and an idle victim in all 24 tested configurations, at about 6\% AES cost. \emph{Part~3 (beyond the proposal):} with a known public key, an unpartitioned 16-way monitor's cache-state signal follows a key-informed prediction of the AES table lines, while at matched depths of 1 and 8 ways neither arm shows cache-state dependence. When victim and monitor traffic overlap, a key-informed contention signal at 8 ways remains under way partitioning (the registered Pearson $r$ falls from 0.44--0.46 to 0.06--0.08, while an exploratory rank correlation is similar in both arms); with the full defense the probe logs are byte-identical across the tested plaintext streams.
+\end{abstract}
+
+\begin{IEEEkeywords}
+gem5, cache partitioning, Prime+Probe, T-table AES, last-level cache, hardware security, on-chip interconnect, timing isolation, leakage assessment.
+\end{IEEEkeywords}
+
+% =====================================================================
+\section{Introduction}
+
+Shared last-level caches improve utilization but let one security domain's activity change another domain's cache state and timing. Prime+Probe exploits this by filling selected cache sets and timing later accesses~\cite{osvik2006cache}. Way partitioning restricts each domain to a disjoint subset of cache ways and is a standard proposed defense~\cite{liu2016catalyst}. Our accepted proposal asked a concrete question about it: \emph{in a two-core system with a shared 16-way LLC, for each monitor depth $A$ from 1 to 8, does an $A$-line-per-set monitor distinguish labelled AES-active from AES-idle intervals in a matched unpartitioned control, and does the corresponding $A/(16-A)$ partition remove that distinction consistently across three public plaintext seeds? What IPC, LLC miss-rate, and AES-throughput cost does each allocation impose?}
+
+This paper answers that question and then two follow-up questions that its answer raises. It is organized in three parts:
+\begin{enumerate}
+\item \textbf{Does way partitioning defend?} (Section~\ref{sec:part1}) We report the proposal's metrics and success criterion exactly as promised. Partitioning is enforced and nearly free, but it does not remove the distinction at any allocation.
+\item \textbf{What does defend?} (Sections~\ref{sec:mech}--\ref{sec:close}) We locate the shared structure that carries the surviving signal and show that, in this simulated configuration, way partitioning plus request time slots and per-domain LLC response queues passes the proposal's criterion.
+\item \textbf{What does the signal reveal about AES's data?} (Section~\ref{sec:ext}) We test, with a known public key, whether the monitor's timing follows predictions computed from the plaintext and key, and which defenses remove that association.
+\end{enumerate}
+Parts~2 and~3 go beyond the accepted proposal and are labelled as such. Everything runs in gem5 v25.1.0.1~\cite{gem5src,lowepower2020gem5}; no hardware or secret data is involved, and no key material is recovered.
+
+Our contributions are: (i) per-requestor LLC way partitioning for RISC-V in gem5, with isolation verified directly from tag-array occupancy; (ii) a depth-matched monitor and matched-control design that keeps the monitor from evicting its own probe lines, with a gate that detects it if it does; (iii) a complete, preregistered evaluation of way partitioning under the proposal's criterion; (iv) identification of the shared crossbar request layer and LLC response queue as the residual channel, and a defense that closes it in simulation; and (v) a known-key leakage assessment of what the channel carries.
+
+% =====================================================================
+\section{Background}
+
+\subsection{Prime+Probe and Way Partitioning}
+
+A set-associative cache maps each physical address to one set and may place the block in any of that set's ways. In an unpartitioned 16-way LLC, both cores compete for all 16 positions; a monitor that fills positions and later times its accesses sees the victim's activity as evictions (misses) or as delays. Way partitioning changes only the placement rule: each request carries a partition identifier, and insertion and replacement are restricted to that partition's ways. A monitor assigned $A$ ways can keep at most $A$ of its own lines per set, so a monitor that walked 16 lines per set with fewer than 16 ways would evict itself. This is why our proposal matches the monitor's depth to its allocation and compares it with an unpartitioned control of the same depth.
+
+Way masks isolate data capacity, not the whole LLC pipeline. Requests from both cores still share the crossbar into the LLC, the cache's ports and queues, its miss-status holding registers, the memory controller, and DRAM. A latency signal can therefore survive partitioning without any isolation violation.
+
+\subsection{Why T-table AES Produces a Controlled Signal}
+
+T-table AES uses four 1~KiB lookup tables whose indices depend on intermediate data, giving structured, data-dependent memory traffic with a compact footprint. With a 16~KiB L1D the tables stay resident in the private cache and little traffic reaches the LLC, so the study uses a 4~KiB L1D stress configuration in which the tables compete with plaintext, round-key, stack, and program data. This choice improves observability and narrows external validity. In this project the key and plaintexts are public research inputs.
+
+% =====================================================================
+\section{Platform and Methodology}
+\label{sec:method}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, >=latex,
+  box/.style={draw, rounded corners=1pt, minimum height=5mm, align=center, inner sep=2pt}]
+\node[box, minimum width=3.1cm, fill=gray!20] (c0) at (-1.75,4.0) {Core 0: monitor};
+\node[box, minimum width=3.1cm, fill=blue!12] (c1) at (1.75,4.0) {Core 1: T-table AES};
+\node[box, minimum width=3.1cm] (l0) at (-1.75,3.25) {L1I 16\,KiB, L1D 4\,KiB};
+\node[box, minimum width=3.1cm] (l1) at (1.75,3.25) {L1I 16\,KiB, L1D 4\,KiB};
+\node[box, minimum width=6.6cm, fill=orange!15] (xb) at (0,2.55) {L2 crossbar: \emph{shared} request layer \quad \textbf{(2)}};
+\draw[rounded corners=1pt] (-3.3,0.0) rectangle (3.3,2.05);
+\node at (0,1.78) {Shared LLC: 256\,KiB, 16 ways \quad \textbf{(1)} way masks};
+\foreach \i in {0,...,3} \draw[fill=gray!35] (-3.2+\i*0.4,1.12) rectangle ++(0.4,0.35);
+\foreach \i in {4,...,15} \draw[fill=blue!18] (-3.2+\i*0.4,1.12) rectangle ++(0.4,0.35);
+\node at (-2.4,0.92) {monitor $[0,A)$};
+\node at (0.8,0.92) {AES $[A,16)$};
+\node[box, minimum width=6.4cm, fill=orange!15] (rq) at (0,0.38) {CPU-side response queue \quad \textbf{(3)}};
+\node[box, minimum width=6.6cm] (mem) at (0,-0.65) {Memory bus and DDR3-1600 (shared)};
+\draw[->] (c0) -- (l0); \draw[->] (c1) -- (l1);
+\draw[<->] (l0) -- (l0 |- xb.north); \draw[<->] (l1) -- (l1 |- xb.north);
+\draw[<->] (xb) -- (0,2.05);
+\draw[<->] (0,0.0) -- (mem);
+\end{tikzpicture}
+\caption{Simulated system. The crossbar's request layer is shared; its response layers are per core. The proposal evaluates \textbf{(1)} way partitioning. Part~2 adds \textbf{(2)} fixed request time slots at the shared request layer and \textbf{(3)} one LLC response queue per security domain.}
+\label{fig:system}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Simulated system (as specified in the proposal)}
+\label{tab:config}
+\footnotesize
+\begin{tabular}{@{}ll@{}}
+\toprule
+Component & Configuration \\
+\midrule
+Simulator & gem5 v25.1.0.1 (commit c8222cc6), \texttt{gem5.opt} \\
+ISA, mode, compiler & RISC-V SE mode; riscv64-linux-gnu-gcc 15.2 \\
+Processors & $2\times$ TimingSimpleCPU, 2~GHz \\
+Private caches & 16~KiB L1I; 4~KiB, 4-way L1D \\
+Shared LLC & 256~KiB, 16-way, 64~B lines, 256 sets, LRU \\
+Interconnect & L2XBar and SystemXBar \\
+Memory & DDR3-1600, 512~MiB \\
+Intervals & 32 active + 32 idle, 2,000,000 cycles each \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Fig.~\ref{fig:system} and Table~\ref{tab:config} summarize the simulated system. Syscall-emulation mode gives two deterministic user processes without an operating system, and freestanding static binaries ensure the same compiled workloads run in every process.
+
+\subsection{Per-Core Partition Identifiers}
+
+gem5's way-partitioning policy reads a partition identifier from each request, but stock RISC-V requests carry none, so every request would fall in partition~0: both cores would share partition~0's allocation, which restricts capacity but prevents the intended cross-core isolation. This was the implementation risk named in the proposal. An out-of-tree \texttt{RequestorPartitionManager} maps cpu0 and cpu1 traffic to partitions 0 and 1, and gem5's unmodified \texttt{WayPartitioningPolicy} gives the monitor ways $[0,A)$ and AES ways $[A,16)$. Instrumentation records physical-set mapping, mapping mismatches, unmapped requests, address-partition conflicts, and valid blocks outside each partition's ways.
+
+\subsection{Workloads}
+
+\emph{Monitor (core 0).} For each LLC set the monitor primes and then times a dependent pointer chase through exactly $A$ congruent lines, recording a timestamp and walk latency per set and interval (16,384 measurements per run). Runtime address translation verifies that its logical set indices map one-to-one onto physical LLC sets; any mismatch invalidates the run. So that the only lines the monitor keeps in the LLC are its probe lines, each 16-byte record is stored in spare bytes of the probe line just loaded, a single \texttt{writev} call per interval hands the records to the simulator without changing cache state, and the monitor's loop state stays in registers.
+
+\emph{Victim (core 1).} Educational four-table AES-128 with the public key whose bytes are 0x00 to 0x0f in order, plaintexts generated from public seeds 0x5764A5E5, 0x5764A5E6, and 0x5764A5E7, and a FIPS-197 known-answer test before measurement. It counts completed encryptions so that cycles per encryption can be computed.
+
+Both programs derive the current interval from the absolute \texttt{rdcycle} value and the same compiled schedule, without shared memory. Each two-million-cycle interval is labelled active or idle by a deterministic non-alternating sequence (32 of each). gem5 resets statistics after warm-up and dumps a measurement-only block, so reported IPC and miss rates exclude logging.
+
+\subsection{Matched Design}
+
+As proposed, for each seed and $A=1,\dots,8$ we run an unpartitioned $A$-line control and the $A/(16-A)$ partitioned treatment with identical binaries, inputs, schedule, and analysis: 48 inferential runs. Two unpartitioned $A=16$ diagnostics on the first two seeds are excluded from inference, for exactly 50 fresh gem5 processes. Each run preserves the command, configuration, binary hashes, \texttt{stats.txt}, the raw probe log, mapping evidence, and per-partition way occupancy.
+
+\subsection{Statistics and Success Criterion (as Proposed)}
+
+For each set $s$ of a run,
+\begin{equation}
+\mathrm{SNR}_s = \frac{\lvert \bar{x}_{s,\mathrm{act}} - \bar{x}_{s,\mathrm{idle}} \rvert}{s_{s,\mathrm{pooled}}},
+\end{equation}
+and the run's statistic is the maximum over the 256 sets. Each of 10,000 balanced label permutations (analysis seed 5764) recomputes that maximum, which corrects for selecting the largest set; the empirical p-value is $p = (1 + \#\{\text{null} \geq \text{observed}\})/10\,001$. Sets whose latency is identical in all 64 intervals are excluded before the maximum is taken. For the remaining sets, a labelling that leaves both groups with zero within-group variance scores 0 when the two group means are equal and $+\infty$ otherwise; every observed statistic reported in this paper is finite.
+
+The 64 interval labels follow one fixed public sequence, defined in the workloads' shared header, that is balanced (32 active, 32 idle) and non-alternating. It was written before any data were collected, is shared by every run, and was not drawn at random. The shuffled-label null therefore assumes that, without AES activity, the 64 intervals are exchangeable, which slow drift or autocorrelation across intervals would violate. Section~\ref{sec:snr} reports a sensitivity analysis that keeps the intervals' temporal order.
+
+The proposal's success criterion is applied unchanged. Each individual control must exceed the 95th percentile of its null ($p<0.05$). For each allocation the three control p-values and the three treatment p-values are combined with Fisher's method, and Holm correction is applied across the eight controls and, separately, the eight treatments at $\alpha=0.05$. Fisher's method assumes independent p-values, but the three seeds share one activity schedule and one permutation sequence. We therefore keep the preregistered Fisher values and also report a combination that is valid under any dependence between seeds: twice the mean of the three p-values~\cite{vovk2020combining}, followed by the same Holm correction. An allocation is interpretable only if all three of its controls pass and its combined control is significant. A \emph{stable collapse point} is the first allocation whose combined treatment is not significant and for which every larger tested allocation is also not significant. Any mapping or way-allocation violation invalidates the affected result.
+
+\subsection{Changes from the Proposal}
+
+None of the following changes alters the proposal's decision rule; each was fixed in a preregistration before the confirmatory data existed.
+\begin{enumerate}
+\item \emph{Record storage.} The monitor stores records inside resident probe lines and keeps its state in registers (above). With fewer than 16 ways, any other line the monitor brings into the LLC competes with its own probe lines in the partitioned run only, which would bias the matched comparison toward false suppression.
+\item \emph{Self-eviction gate.} To detect such interference, the fraction of probe walks more than 100 cycles above the run's 1st-percentile walk time (an LLC miss) may differ between treatment and control by at most one percentage point in every seed pair; an allocation that fails is uninterpretable.
+\item \emph{Hit-only co-primary statistic.} Because the max-set statistic is fragile to rare large outliers, we also average, per interval, the probe walks within 20 cycles of the 1st-percentile walk time and test the active-minus-idle difference with the same permutations. Its effect, in \cpl, has a 90\% percentile bootstrap interval for the three-seed mean: each of 2,000 replicates (seed 5764) resamples, with replacement, each seed's active and idle interval means separately and averages the three seeds' effects. Resampling treats intervals as independent, so the interval may be too narrow if they are autocorrelated; an allocation is equivalent to no leak only if that interval lies within $\pm0.02$~\cite{lakens2017equivalence}. Combining both statistics, Holm then covers 16 tests; we report this extended rule as a robustness check.
+\end{enumerate}
+The hit-only statistic and the gate were chosen after pilot runs. Three deviations were logged: an output-interleaving fix (D1), moving the monitor's last hot global variable into a register and basing the gate on LLC misses (D2), and running the full confirmatory sweep (D3).
+
+% =====================================================================
+\section{Part 1: Way Partitioning Under the Proposal's Criterion}
+\label{sec:part1}
+
+\begin{table}[t]
+\centering
+\caption{Proposal commitments and outcomes}
+\label{tab:compliance}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}p{0.47\columnwidth}p{0.47\columnwidth}@{}}
+\toprule
+Commitment & Outcome \\
+\midrule
+50 fresh processes (48 matched, 2 diagnostics) & 50/50 completed \\
+Physical-set mapping congruent & 50/50 PASS (constant rotation 130) \\
+Zero out-of-mask blocks, unmapped requests, conflicts & 24/24 disjoint; all counts 0 \\
+Each control $p<0.05$ (max-set) & 24/24 (largest $p=0.011$) \\
+Combined controls significant after Holm & 8/8 interpretable \\
+Combined treatments after Holm & 8/8 significant (Table~\ref{tab:snr}) \\
+Stable collapse point & None \\
+IPC, LLC miss rate, AES throughput & Table~\ref{tab:perf} \\
+\midrule
+\multicolumn{2}{@{}l}{\emph{Added (Section~\ref{sec:method}-E)}} \\
+Self-eviction gate & 24/24 pairs pass \\
+Hit-only statistic & 8/8 distinguishable (Table~\ref{tab:hit}) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:compliance} maps every commitment of the proposal to its outcome. We report them in the order of the proposal's metrics: validity invariants, matched SNR and the success criterion, the diagnostics, and cost.
+
+\subsection{Validity Invariants}
+
+All 50 processes passed the physical-set mapping check with the same constant rotation, which preserves one-to-one set coverage. At the end of each measured interval, instrumentation walked every valid LLC block and checked that it resides in a way its partition owns: all 24 partitioned runs reported disjoint occupancy and zero forbidden-way blocks, unmapped lookups, and address-partition conflicts. All 50 AES known-answer tests passed and every process used one pair of binary hashes. No result is invalidated.
+
+\subsection{Matched SNR and the Success Criterion}
+\label{sec:snr}
+
+\begin{table}[t]
+\centering
+\caption{Max-set SNR (three-seed mean) and the proposal's criterion}
+\label{tab:snr}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Split & Control & Partitioned & Null 95th & \multicolumn{2}{c}{Holm $p$ (8 allocations)} \\
+\cmidrule(l){5-6}
+ & SNR & SNR & pct. & Control & Partitioned \\
+\midrule
+1/15 & 0.696 & 0.713 & 0.644 & $5.2\mathrm{e}{-5}$ & $1.2\mathrm{e}{-5}$ \\
+2/14 & 0.857 & 0.870 & 0.741 & $2.4\mathrm{e}{-6}$ & $3.7\mathrm{e}{-7}$ \\
+3/13 & 1.058 & 1.005 & 0.784 & $3.3\mathrm{e}{-9}$ & $6.4\mathrm{e}{-8}$ \\
+4/12 & 1.149 & 1.120 & 0.839 & $3.3\mathrm{e}{-9}$ & $5.9\mathrm{e}{-9}$ \\
+5/11 & 1.415 & 1.226 & 0.864 & $3.3\mathrm{e}{-9}$ & $3.3\mathrm{e}{-9}$ \\
+6/10 & 1.531 & 1.393 & 0.873 & $3.3\mathrm{e}{-9}$ & $3.3\mathrm{e}{-9}$ \\
+7/9  & 1.563 & 1.536 & 0.884 & $3.3\mathrm{e}{-9}$ & $3.3\mathrm{e}{-9}$ \\
+8/8  & 1.816 & 1.570 & 0.893 & $3.3\mathrm{e}{-9}$ & $3.3\mathrm{e}{-9}$ \\
+\bottomrule
+\end{tabular}
+
+\vspace{2pt}
+\parbox{\columnwidth}{\scriptsize Null 95th pct.: 95th percentile of the 10,000-permutation maximum, averaged over all six runs of a split (three controls and three partitioned runs). Holm $p$: preregistered Fisher combination over three seeds (assumes independence), Holm over eight allocations. A single run's p-value cannot fall below $1/10{,}001$; $3.3\mathrm{e}{-9}$ is the corresponding floor after Fisher combination and Holm correction.}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig1.png}
+\caption{Part~1 results, three public seeds. (a) Max-set SNR of the unpartitioned controls and the way-partitioned runs (mean, bars: range over seeds) against the 95th percentile of the shuffled-label null. (b) Hit-only active-minus-idle latency per probed line, with the $\pm0.02$ equivalence margin.}
+\label{fig:part1}
+\end{figure}
+
+Table~\ref{tab:snr} and Fig.~\ref{fig:part1}(a) give the proposal's metric. Every control exceeds its null at every allocation and in every seed (largest individual $p = 0.011$), so all eight allocations are interpretable. The partitioned runs' SNR follows the controls closely and stays above the null everywhere: every one of the 24 partitioned runs is individually significant (largest $p = 0.015$), and after Fisher combination and Holm correction all eight are significant (largest adjusted $p = 1.2\times10^{-5}$). The dependence-robust combination agrees: every allocation remains significant in both arms (largest Holm-adjusted $p = 0.016$ for the controls and 0.021 for the partitioned runs). Under the proposal's criterion, way partitioning removes the distinction at no allocation, and \textbf{there is no stable collapse point}.
+
+The SNR rises with $A$ in both arms, and the null rises more slowly. We report this as an observation: Eq.~(1) is unchanged by uniform scaling, so a deeper walk raises the SNR only if the active--idle difference grows faster than the interval-to-interval variability, which we did not decompose. The self-eviction gate passed in all 24 pairs: treatment walks containing an LLC miss averaged 0.006\%--0.018\% against 0.006\% (one walk per run) in the controls, so the result is not caused by the monitor evicting its own lines.
+
+\emph{Temporal-order sensitivity analysis (post hoc).} Because the label schedule is fixed rather than randomized, we also compared each run's statistic with the 63 circular rotations of its own label sequence. Rotation keeps the order and short-range autocorrelation of the intervals, but it is not a complete answer to temporal dependence: it still treats the rotated alignments as valid null comparisons and can be affected by wraparound and nonstationarity, and its smallest attainable $p$ is $1/64$. Run by run, the hit-only statistic (Section~\ref{sec:hit}) exceeds all 63 rotations in all 48 matched runs; for max-set SNR, 21 of 24 controls and 20 of 24 partitioned runs exceed all rotations, and the largest $p$ is 0.0625. With only 64 rotations, the dependence-robust combination cannot fall below $2/64$ per allocation, too coarse to survive Holm correction, so we report this analysis per run as a sensitivity check that agrees with the main test, not as a separate significance claim.
+
+\subsection{The A = 16 Diagnostics}
+
+When the monitor fills all 16 ways of an unpartitioned LLC, AES must evict monitor lines to run. The two diagnostics show what such an eviction channel looks like: max-set SNR 41.2 in both seeds against a null 95th percentile of 0.89, with about 11\% of probe walks containing an LLC miss. The signal at $A \le 8$ is smaller by a factor of more than 20 and, as Section~\ref{sec:hit} shows, of a different kind.
+
+\subsection{Cost}
+
+\begin{table}[t]
+\centering
+\caption{Cost of way partitioning (three-seed mean change from the matched control)}
+\label{tab:perf}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Split & Mon.\ IPC & AES IPC & Mon.\ miss & AES miss & AES cyc/enc \\
+ & (\%) & (\%) & (pp) & (pp) & (\%) \\
+\midrule
+1/15 & $-0.0085$ & $0.0000$ & $+0.262$ & 0.0000 & $0.0000$ \\
+2/14 & $-0.0112$ & $+0.0002$ & $+0.262$ & 0.0000 & $-0.0056$ \\
+3/13 & $-0.0148$ & $+0.0004$ & $+0.262$ & 0.0000 & $-0.0084$ \\
+4/12 & $-0.0182$ & $+0.0016$ & $+0.262$ & 0.0000 & $-0.0028$ \\
+5/11 & $-0.0211$ & $+0.0024$ & $+0.262$ & 0.0000 & $-0.0070$ \\
+6/10 & $-0.0233$ & $+0.0028$ & $+0.262$ & 0.0000 & $-0.0070$ \\
+7/9  & $-0.0267$ & $+0.0033$ & $+0.262$ & 0.0000 & $-0.0084$ \\
+8/8  & $-0.0286$ & $+0.0049$ & $+0.262$ & 0.0000 & $-0.0056$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:perf} gives the proposal's three cost metrics. Monitor IPC falls by at most 0.029\%, and AES cycles per completed encryption never increase: the changes range from 0 to $-0.0084$\% (negative means AES ran faster). The monitor's LLC miss rate rises by 0.26 percentage points, a one-time refill at the start of measurement, as the proposal anticipated for a constrained monitor; the AES miss rate is unchanged. AES completed 23,898--23,925 encryptions per run at 2,675--2,678 cycles each. Cycles per encryption is the clearer useful-work metric, as the proposal noted, because both programs' \texttt{rdcycle} busy-wait loops add instructions to IPC. Both workloads fit easily in their allocations, so partitioning costs them essentially nothing; a larger working set or a capacity-hungry co-runner could show a real tradeoff.
+
+\subsection{The Proposal's Hypotheses}
+
+\emph{Every matched control shows a reproducible difference:} confirmed, 24 of 24.
+
+\emph{Disjoint ways reduce cross-domain evictions:} true by construction, but not the source of the signal. Partitioning makes cross-domain eviction impossible (zero out-of-mask blocks), and the $A=16$ diagnostics show the eviction channel it is designed to stop. At $A \le 8$, however, even the unpartitioned controls lost essentially no probe lines to AES (one walk in 16,384), because AES fits in the ways the monitor leaves free. There was no eviction for partitioning to remove; the signal it leaves is something else.
+
+\emph{Partitioning removes the distinction:} rejected at all eight allocations.
+
+\subsection{What the Surviving Signal Is (Co-primary Statistic)}
+\label{sec:hit}
+
+\begin{table}[t]
+\centering
+\caption{Hit-only leak (\cpl, three-seed mean)}
+\label{tab:hit}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Split & Control & Partitioned [90\% CI] & Retained \\
+\midrule
+1/15 & 0.347 & 0.346 [0.335, 0.358] & 100\% \\
+2/14 & 0.292 & 0.224 [0.216, 0.232] & 77\% \\
+3/13 & 0.338 & 0.287 [0.279, 0.296] & 85\% \\
+4/12 & 0.362 & 0.254 [0.248, 0.260] & 70\% \\
+5/11 & 0.383 & 0.302 [0.297, 0.308] & 79\% \\
+6/10 & 0.391 & 0.294 [0.288, 0.299] & 75\% \\
+7/9  & 0.392 & 0.284 [0.278, 0.290] & 72\% \\
+8/8  & 0.401 & 0.279 [0.275, 0.284] & 70\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Because control probes almost never miss, the signal must be a delay on LLC \emph{hits}. Table~\ref{tab:hit} and Fig.~\ref{fig:part1}(b) measure it directly: active intervals make hit walks 0.29--0.40 cycles per probed line slower in the controls, and the partitioned runs keep 70\%--100\% of that delay. No allocation is equivalent to zero; every interval lies far outside $\pm0.02$. Under the extended rule (both statistics, Holm over 16 tests), all eight allocations are again distinguishable (hit-only Holm $p = 6.6\times10^{-9}$ throughout). A delay on hits points to contention in a shared structure the way masks do not partition.
+
+\emph{Verdict for Part 1.} Way partitioning is enforced exactly and costs these workloads almost nothing, but by the proposal's own criterion it is not a sufficient defense: at no allocation from 1/15 to 8/8 does it hide AES activity from this monitor.
+
+% =====================================================================
+\section{Part 2: Why Partitioning Fails --- the Shared Crossbar}
+\label{sec:mech}
+
+\emph{Parts~2 and~3 go beyond the accepted proposal.} Both cores' L1 caches send every LLC request through one request layer of the shared L2 crossbar (Fig.~\ref{fig:system}); the crossbar's response layers are private to each core, and the LLC never stalled on MSHR exhaustion (zero blocked cycles in every run). We therefore preregistered one hypothesis: the hit-timing signal is queueing in that shared request layer. The test reran both allocation extremes, $A=1$ and $A=8$, as matched pairs for three seeds under four crossbar settings (48 processes). Faster settings shorten how long each packet holds the layer.
+
+\begin{table}[t]
+\centering
+\caption{Crossbar ablation: request-layer utilization and hit-only leak (\cpl)}
+\label{tab:xbar}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Crossbar & Util.\ 1/15 & Leak 1/15 & Util.\ 8/8 & Leak 8/8 \\
+\midrule
+Default (32~B, 1~GHz) & 5.5\% & $+0.346$ & 6.9\% & $+0.279$ \\
+Wider (128~B) & 4.4\% & $+0.211$ & 5.6\% & $+0.245$ \\
+2~GHz clock & 2.4\% & $+0.045$ & 3.0\% & $+0.114$ \\
+Near-ideal$^{\dagger}$ & 0.6\% & $+0.000$ & 0.7\% & $+0.033$ \\
+\bottomrule
+\end{tabular}
+
+\vspace{2pt}
+\parbox{\columnwidth}{\scriptsize $^{\dagger}$512~B wide, zero header latency, 2~GHz clock.}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\columnwidth]{fig2.png}
+\caption{(a) Leak versus shared request-layer utilization across four crossbar settings (1/15 control and partitioned curves coincide). (b, c) Distribution of 1/15 hit-walk delays relative to the idle walk for AES-idle and AES-active intervals, default and near-ideal crossbar, seed 0x5764A5E5.}
+\label{fig:mech}
+\end{figure}
+
+All three preregistered predictions were tested (Table~\ref{tab:xbar}). First, the layer is busier in AES-active intervals in every default-crossbar cell (about $+10.5$ percentage points of utilization; Fisher $p = 4.1\times10^{-10}$), and per-interval occupancy correlates with the monitor's hit-walk mean ($r \geq 0.96$). Second, the leak falls monotonically as utilization falls, at both allocations (Spearman $\rho = 1.0$). Third, the near-ideal crossbar was predicted to remove the leak entirely: it does at 1/15, where the effect is $+0.000$ and equivalent to zero, but leaves $+0.033$ \cpl{} at 8/8, an 88\% reduction. The preregistered outcome is therefore partial.
+
+Fig.~\ref{fig:mech}(b, c) shows the channel directly. With the default crossbar, 8,188 of 8,189 idle 1/15 hit walks take exactly the same time, while 9.4\% of active walks are delayed by 2, 4, or 6 CPU cycles: one to three cycles of the 1~GHz crossbar, the time an AES packet holds the request layer. With the near-ideal crossbar no walk is delayed. Partitioning does not change this channel: controls and partitioned runs fall together as the crossbar speeds up, and the 8/8 residual at the near-ideal setting is identical in both arms. That residual arrives in two-cycle steps, one cycle of the LLC's own 1~GHz clock, which points to the LLC's single request path. A defense that keeps way partitioning must also isolate the path into and out of the LLC.
+
+% =====================================================================
+\section{Part 2: Closing the Measured Channel in Simulation}
+\label{sec:close}
+
+We added two mechanisms to the $A/(16-A)$ way partition while keeping the monitor, workloads, seeds, labels, and decision rule unchanged. For brevity we call the combination of way partitioning, request time slots, and per-domain response queues the \emph{full defense}; ``full'' names the three combined mechanisms and does not claim that every shared resource is isolated (Section~\ref{sec:threats}). Each step was preregistered and built in a separate gem5 tree whose disabled path reproduces the stored results byte for byte.
+
+\subsection{Request Time Slots}
+
+The first mechanism time-multiplexes the shared crossbar request layer, following static-turn arbitration for shared memory controllers~\cite{wang2014timing}. Each core owns alternating 4~ns slots of an 8~ns frame; a core may launch one LLC request at the start of its own slot, an unused slot stays idle, and every transfer must finish before the next slot. Writebacks and page-table walks belong to the issuing core. At the allocation extremes this cut the hit-only leak from 0.346 to 0.040 \cpl{} at 1/15 and from 0.279 to 0.004 at 8/8. The hit-only test still detected activity at both (Holm $p = 8.2\times10^{-10}$ and $2.8\times10^{-9}$), and the 1/15 interval [0.032, 0.048] fails the $\pm0.02$ margin. Time slots alone are not enough.
+
+\subsection{Locating the Residual}
+
+Debug-only trace points followed each monitor request through crossbar admission, the LLC's scheduled response time, the LLC's CPU-side response queue, the crossbar's response forwarding, and delivery to the CPU; tracing left probe bytes and every simulated statistic unchanged. For LLC hits at seed 0x5764A5E5, LLC service time was identical in active and idle intervals. The only difference was that a few responses left the shared response queue one tick (1~ps) after their scheduled time: 40 active versus 2 idle hits at 1/15 and 268 versus 1 at 8/8. gem5's packet queue sends a second packet that becomes ready on the same tick one tick later. The trace records only monitor packets, so the packet ahead of the monitor's was not observed; we infer that it was victim traffic because the slips cluster in active intervals. Two signatures accompany every slip and no other response: the one-tick queue residence, and a crossbar forwarding latency of 1,999 instead of 1,000 ticks, because the crossbar aligns the late response to its next 1~GHz edge and turns one tick into a full nanosecond. A third effect appears in only a subset: at the request-slot gate, 14 of the 40 active-interval slips at 1/15 and 15 of the 268 at 8/8 made the monitor's next request miss its slot and wait a further 8~ns frame, while the rest were absorbed within the slot. The same-tick rule is a modelling convention of gem5's packet queue; hardware arbitration was not evaluated.
+
+\subsection{Per-Domain LLC Response Queues}
+
+The second mechanism gives the LLC one CPU-side response queue per security domain (Fig.~\ref{fig:system}, (3)), so responses for different cores never serialize inside the cache, as in MI6~\cite{bourgeat2019mi6}. Each response is routed by its requester's core; an unmapped requester or a response retry stops the simulation rather than silently sharing a queue, and neither occurred.
+
+\subsection{Evaluation Under the Proposal's Criterion}
+
+\begin{table}[t]
+\centering
+\caption{Way partitioning alone versus the full defense. Holm $p$ and both cost columns are for the full defense; cost is relative to the matched unpartitioned control}
+\label{tab:defense}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Split & \multicolumn{2}{c}{Hit-only leak} & Holm $p$ & AES & Mon. \\
+\cmidrule(lr){2-3}
+ & Part.\ only & Full def. & (max-set) & cyc/enc & IPC \\
+\midrule
+1/15 & $+0.346$ & $-0.0016$ & 1.000 & $+6.35\%$ & $-0.18\%$ \\
+2/14 & $+0.224$ & $-0.0008$ & 1.000 & $+6.35\%$ & $-0.18\%$ \\
+3/13 & $+0.287$ & $-0.0005$ & 1.000 & $+6.33\%$ & $-0.18\%$ \\
+4/12 & $+0.254$ & $-0.0004$ & 1.000 & $+6.32\%$ & $-0.18\%$ \\
+5/11 & $+0.302$ & $-0.0003$ & 1.000 & $+6.32\%$ & $-0.18\%$ \\
+6/10 & $+0.294$ & $-0.0003$ & 1.000 & $+6.31\%$ & $-0.18\%$ \\
+7/9  & $+0.284$ & $-0.0002$ & 1.000 & $+6.30\%$ & $-0.18\%$ \\
+8/8  & $+0.279$ & $-0.0002$ & 1.000 & $+6.30\%$ & $-0.18\%$ \\
+\bottomrule
+\end{tabular}
+
+\vspace{2pt}
+\parbox{\columnwidth}{\scriptsize Holm $p$: the proposal's rule (Fisher over seeds, Holm over eight allocations; the dependence-robust combination also gives $p=1$); the hit-only statistic also gives $p=1$. Cost columns: three-seed mean change from the matched unpartitioned control.}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig3.png}
+\caption{Hit-only leak per allocation (mean over three seeds; bars: 90\% bootstrap interval) for the unpartitioned control, way partitioning alone, and the full defense (way partitioning, request time slots, and per-domain LLC response queues). Shaded: $\pm0.02$ equivalence margin.}
+\label{fig:defense}
+\end{figure}
+
+We ran 24 new treatment runs (three seeds, eight allocations) with the full defense (way partitioning, request slots, and per-domain response queues) and paired them with the 24 stored unpartitioned controls, reused unchanged, and judged it with the unmodified decision code; applied to copies of the stored runs, that code reproduces the stored decisions exactly. All mapping and isolation invariants and all 24 self-eviction gates pass. Under the full defense only 5 of 256 sets vary at all, each in a single interval (the other 251 are excluded as constant; Section~\ref{sec:method}-D), so every label permutation yields the same maximum SNR (0.25) and every run has $p = 1$. Every allocation is therefore indistinguishable under the proposal's rule (Table~\ref{tab:defense}), the stable collapse point is 1/15, and every hit-only 90\% interval lies within $\pm0.003$ \cpl{} (Fig.~\ref{fig:defense}).
+
+A stronger, deterministic test agrees. Replacing AES with an idle victim leaves the monitor's entire probe log byte-identical in all 24 seed-allocation configurations; at seed 0x5764A5E5 the AES victim makes 694,708 LLC data accesses and the idle victim one. With request slots alone, the same comparison differs in 1,705 of 16,384 records at 1/15. For these inputs the monitor's observations carry no information about victim activity in this model.
+
+\subsection{Cost}
+
+Measured with the proposal's cost metrics against the matched controls, the full defense costs AES 6.30\%--6.35\% in cycles per encryption and 2.4\% in IPC, and the monitor 0.18\% in IPC; LLC miss rates change as under partitioning alone ($+0.26$ points for the monitor, none for AES). The cost comes from the request slots: at both allocation extremes, adding the per-domain response queues changed AES throughput by 0.00\% relative to request slots alone.
+
+\emph{Verdict for Part 2.} In this simulated configuration, way partitioning plus request time slots and per-domain LLC response queues passes the proposal's criterion at every allocation. Its strongest evidence is that the monitor's probe log is byte-identical with an AES and an idle victim in all 24 tested configurations, at about 6\% AES cost. MSHRs, the write buffer, and DRAM remain shared, and response retries are rejected rather than isolated (Section~\ref{sec:threats}).
+
+% =====================================================================
+\section{Part 3: What the Signal Reveals About AES Data}
+\label{sec:ext}
+
+The proposal measured activity detection only. Part~3 asks a further question: when the monitor's timing changes, does the change depend on the data being encrypted? We answer it as a known-key leakage assessment~\cite{goodwill2011tvla}: the key is a fixed public constant given to the analysis, the plaintexts are public, and fixed, key-known hypotheses about which table lines an encryption uses are compared with the monitor's timing. Consistent with the proposal's scope, nothing guesses, ranks, or recovers key bytes, and no claim concerns real processors. The design was preregistered before the first 2,000-window run, the overlap experiment separately before any overlap run, and four deviations were logged before the runs they affect (D1 to D4 in this part's own ledger).
+
+\subsection{Design}
+
+\emph{Window schedule (cache state).} One window is 1,048,576 cycles: the monitor primes its lines, the victim performs exactly one encryption of a public plaintext, and the monitor re-times its lines. The monitor makes no access between prime and probe, so this schedule measures the cache state one encryption leaves behind, not contention. A 4~KiB scrub walk flushes the victim's L1D so that table lookups reach the LLC. Because the key of Part~1 has every upper nibble zero, $(p\oplus k)\gg4$ equals $p\gg4$ and plaintext-only and plaintext-plus-key models could not be told apart; this part therefore uses the public key whose bytes are f1e2d3c4 b5a69788 796a5b4c 3d2e1f10 (hexadecimal, every upper nibble nonzero) and plaintexts from splitmix64 seeded with 0x5764A5E5, 0x5764A5E6, and 0x5764A5E7.
+
+\emph{Hypotheses.} For each state byte and window, one hypothesis predicts the touched table line from $p\oplus k$ (key-informed), one from $p$ alone (key-free), and one is the key-informed prediction with windows shuffled (a null control); because the key is fixed, these tests measure association with key-informed predictions, not the effect of changing the key; the last round is treated likewise with S-box lines. The registered rule is a one-sided $z$ test per hypothesis and byte with Holm correction over 96 tests. Because that $z$ was miscalibrated on near-constant data (9.7\% false positives in synthetic null runs), we added a 10,000-shuffle permutation p-value (Holm over the same 96 tests) and require an effect of at least 0.02 \cpl~\cite{lakens2017equivalence}. Where the rules disagree we report both.
+
+\emph{Differential test.} gem5 is deterministic here: a repeated run reproduces the monitor's probe log byte for byte. For protected arms we therefore run the same configuration with two or three public plaintext seeds and compare the logs. Byte-identical logs mean the monitor's observation did not depend on the encrypted data for those streams; any difference sends the arm to the statistics.
+
+\emph{Overlap schedule (contention).} A contention channel reveals that and when the victim sent a request, not which line it fetched. A second experiment therefore starts the monitor's probe pass 4,096 cycles before the encryption, so the encryption runs while the monitor walks its lines, at monitor depths of 8 and 1 ways with a round-1-only victim. We test a collision-count model~\cite{bonneau2006collision}: the number of distinct table lines an encryption touches (all rounds; round~1 under $p\oplus k$; round~1 under $p$ alone; shuffled) against the per-window summed excess walk latency and number of delayed walks, by Pearson $r$ with a 10,000-shuffle p-value and Holm over eight tests. An arm supports a statement only if both seeds do.
+
+\subsection{Results: Cache State}
+
+\begin{table}[t]
+\centering
+\caption{Window schedule, unprotected (16 monitor ways)}
+\label{tab:p2}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Run & Round-1 & Last-round & Effect, & Trace \\
+ & bytes & bytes & round 1 & recall \\
+\midrule
+Full AES, scrub & 16/16 & 16/16 & 17.35 & 1.000 \\
+Full AES, no scrub & 0/16 & 0/16 & $-10.22$ (n.s.) & 0.316 \\
+\bottomrule
+\end{tabular}
+
+\vspace{2pt}
+\parbox{\columnwidth}{\scriptsize Bytes: key-informed hypothesis significant under the permutation rule; key-free hypotheses significant on none. Effect: \cpl; n.s.: not significant.}
+\end{table}
+
+With an unpartitioned 16-way monitor, the signal follows the key-informed prediction (Table~\ref{tab:p2}): that hypothesis is significant on 16 of 16 round-1 and 16 of 16 last-round bytes, and the plaintext-only and shuffled hypotheses on none. A table-line set is slow exactly when its line was touched (123,471 touched and slow; none touched and fast; none untouched and slow), and the simulator's own fill trace agrees (recall and precision 1.000). Without the scrub only 31.6\% of touched lines reach the LLC and no round-1 statement is supported; in that run the registered $z$ rule supports one last-round statement on a single byte that the permutation rule does not, which we report and do not interpret.
+
+At the matched depths of 8 and 1 monitor ways, all eight seed-pair comparisons are byte-identical in \emph{both} arms: the unpartitioned monitors with 8 and 1 ways and the way partitions 8/8 and 1/15. An unpartitioned monitor with fewer than 16 ways is not evicted by a single encryption in this schedule, so at these depths there was no cache-state dependence for partitioning to remove; the only positive control is the 16-way unpartitioned run above, which has no partitioned counterpart. This experiment therefore shows that neither arm leaks cache state at matched depth, not that partitioning removed a signal. Partitioning does rule out the 16-way configuration and cross-domain eviction by construction (zero out-of-mask blocks in Part~1).
+
+\subsection{Results: Contention}
+
+\begin{table}[t]
+\centering
+\caption{Overlap schedule: plaintext-stream dependence}
+\label{tab:overlap}
+\footnotesize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Arm & Records & Pearson $r$ & Spearman $\rho$ & Count \\
+ & differing & (S1 / S2) & (S1 / S2) & statement \\
+\midrule
+8 ways, unpart. & 3,037 & 0.456 / 0.442 & 0.540 / 0.520 & supported \\
+8/8 partition & 3,006 & 0.083 / 0.061 & 0.529 / 0.513 & supported \\
+1 way, unpart. & 1,989 & $-$0.012 / $-$0.030 & $-$0.040 / $-$0.032 & not supp. \\
+1/15 partition & 1,989 & $-$0.012 / $-$0.032 & $-$0.040 / $-$0.032 & not supp. \\
+8/8 full def. & 0 & --- & --- & identical \\
+1/15 full def. & 0 & --- & --- & identical \\
+\bottomrule
+\end{tabular}
+
+\vspace{2pt}
+\parbox{\columnwidth}{\scriptsize Records differing: of 512,000 probe records per run, those that differ between seeds S1 and S2. $r$ (registered): correlation of the key-informed round-1 line count with summed excess walk latency; Holm $p$ is 0.0008 in three of the four supported runs and 0.038 in the second 8/8 partition run. $\rho$ (exploratory): rank correlation over all windows.}
+\end{table}
+
+Without the full defense, the monitor's log depends on the plaintext stream in every overlap arm (Table~\ref{tab:overlap}). With 8 monitor ways, both the unpartitioned and the way-partitioned arm support a key-informed collision count, and not the key-free one, in both seeds. With one monitor way the logs differ by at most 4 cycles and no statement is supported. With the full defense the logs at both depths are byte-identical across plaintext streams, where the same arms without the interconnect defense differ in 3,006 and 1,989 of 512,000 records. Exploratory full-AES arms with way partitioning only also depend on the stream; we read nothing further from them.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig4.png}
+\caption{Overlap schedule, 8 monitor ways: mean summed excess walk latency per window (relative to each set's median walk; higher is slower) against the key-informed number of distinct round-1 table lines the encryption touches. Two plaintext streams pooled, start-up window excluded, bins with at least 10 windows; bars: standard error.}
+\label{fig:count}
+\end{figure}
+
+\emph{Robustness (exploratory).} The registered Pearson $r$ is much lower in the partitioned arm (0.06--0.08 against 0.44--0.46), but the gap comes from a single window. In every partitioned or defended overlap run, exactly three walks lie 20 or more cycles above their set's median, all in the first window and at sets 0, 144 and 145; unpartitioned runs have one, at set~0 (168 cycles). No later window contains such a walk. In the 8/8 partition runs these walks reach 738 cycles and give that window a summed excess of 1,382 cycles, identical in both plaintext streams, while the other 1,999 windows vary by a few cycles. We attribute them to a cold start; their cause was not traced, but being identical across streams they carry no data dependence. Statistics that this one window cannot dominate agree across arms (Table~\ref{tab:robust}, Fig.~\ref{fig:count}): rank correlation 0.51--0.53 with partitioning and 0.52--0.54 without, and 2.83 against 2.73 cycles of added delay per extra distinct line. The 1-way arms stay null under every statistic. This analysis does not change the registered statements. Under the registered test, the 8-way key-informed statement is supported with and without partitioning, while Pearson $r$ falls from 0.44--0.46 to 0.06--0.08. The exploratory statistics suggest that the fall comes from the start-up window and that the signal is of similar size in both arms, but we did not test the arms for equivalence, so we claim only that \textbf{at 8 monitor ways, way partitioning does not remove the key-informed contention signal}. With the full defense the logs are byte-identical across the tested streams (Fig.~\ref{fig:count}).
+
+\begin{table}[t]
+\centering
+\caption{8-way overlap arms with and without the start-up window}
+\label{tab:robust}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Statistic (S1 / S2) & No partition & 8/8 partition \\
+\midrule
+Pearson $r$, all windows (registered) & 0.456 / 0.442 & 0.083 / 0.061 \\
+Pearson $r$, without window 0 & 0.572 / 0.570 & 0.551 / 0.551 \\
+Spearman $\rho$, all windows & 0.540 / 0.520 & 0.529 / 0.513 \\
+Slope without window 0 & 2.737 / 2.731 & 2.832 / 2.834 \\
+\bottomrule
+\end{tabular}
+
+\vspace{2pt}
+\parbox{\columnwidth}{\scriptsize Slope: least-squares cycles of summed excess latency per additional distinct round-1 table line (standard error 0.09 and 0.10).}
+\end{table}
+
+\subsection{Interpretation and Limits}
+
+In the window schedule the only route from victim to monitor is cache state, which way masks close by construction and which, at matched depths, carried no plaintext dependence in either arm; in the overlap schedule the route also includes the shared interconnect, which way masks do not partition (Section~\ref{sec:mech}) and the full defense isolates. This is the split between capacity-limited and bandwidth-limited resources~\cite{ge2019time}: partitioning protects the first, while a contention monitor sees coarse events rather than which line was fetched~\cite{paccagnella2021ring}, and way partitioning with protection domains targets the cache-state channel~\cite{kiriansky2018dawg}. The surviving signal is a count of distinct lines, the quantity collision-timing attacks use~\cite{bonneau2006collision}, not the line positions that access-pattern attacks use~\cite{osvik2006cache}.
+
+\emph{Verdict for Part 3.} With an unpartitioned 16-way monitor, the cache-state leak carries information that follows a key-informed prediction; at the matched depths of 1 and 8 ways neither arm shows cache-state dependence; at 8 ways the contention signal remains key-informed under way partitioning; and with the full defense the probe logs show no dependence on the tested plaintext streams.
+
+These verdicts cover only the tested streams: two or three seeds of 500 to 2,000 plaintexts, one key, one workload, and one cache configuration. ``Not supported'' is absence of detection at $N=2{,}000$, not proof of absence~\cite{lakens2017equivalence}. In the window schedule $N$ was reduced from the preregistered 4,000 because a differential test depends on $N$ only through plaintext coverage; the change was logged before those runs. The overlap victim encrypts round~1 only, and its full-AES arms are exploratory. The robustness statistics are exploratory, and the two 8-way slopes were not formally tested for equality. The defended runs used a gem5 tree whose disabled defense reproduced a stored window-schedule run byte for byte; it was not separately guarded in the overlap schedule, and its time-slot violation counters were zero in all defended runs. The request slots and response queues were not tested separately in this part.
+
+% =====================================================================
+\section{Threats to Validity}
+\label{sec:threats}
+
+The study uses gem5 timing, not silicon. The symmetric 4~KiB L1D deliberately exposes T-table traffic and limits generalization. The three seeds are deterministic repeated inputs that share one activity schedule and one permutation sequence, so Fisher's independence assumption is optimistic and its combined p-values should not be read as calibrated; the conclusion does not rest on them, because each of the 24 partitioned runs is individually significant and the dependence-robust combination reaches the same decisions. Independently randomized schedules would remove this limitation. The hit-only statistic and the miss-based gate were chosen after pilot runs and fixed before the confirmatory data; the proposal's max-set statistic alone reaches the same conclusion. The gate's one-point tolerance is loose; stronger evidence against self-eviction is that no probe walk after the first interval contains an LLC miss.
+
+Way masks isolate LLC data capacity but not MSHRs, queues, ports, interconnects, coherence metadata, memory controllers, or DRAM. The full defense additionally isolates request admission and LLC responses; MSHRs, the write buffer, DRAM, and response retries remain shared or unsupported, and the idle-victim comparison covers one key and one activity schedule. All results apply to this monitor, workload, hierarchy, run length, and decision rule.
+
+{\raggedright\emph{Reproducibility.} Every Part~1 number traces to \texttt{results/updated run/sweep-v3/} (per-run \texttt{analysis.json}, \path{per_seed_matched_v3.csv}, \path{summary_v3.csv}) and from there to the raw \texttt{probes.bin}, \texttt{simout.txt}, and \texttt{stats.txt}; the circular-shift check is \path{analysis/circular_shift_sensitivity_20261114.py}. The mechanism study traces to \texttt{results/updated run/mech-summary/}, the defense to \path{experiments/respq-defense-20261018} and \texttt{results/updated run/tdma-rsv/}, and Part~3 to \path{experiments/aes-leakage} (commit 2ccad2d) with its preregistrations (commits 675c047 and a3469eb).\par}
+
+\emph{Future work.} Compare AES runs with different keys and independent schedules against each other, isolate response retries rather than reject them, reduce the cost of the request slots, and test larger L1D sizes and capacity-hungry co-runners, keeping the current safeguards: simulator-only execution, public inputs, matched positive controls, direct isolation evidence, and a self-eviction gate.
+
+% =====================================================================
+\section{Conclusion}
+
+\emph{Part~1.} Under the accepted proposal's design and criterion, way partitioning of a shared 16-way LLC is enforced exactly and costs at most 0.029\% in IPC, but it does not remove the distinction between AES-active and AES-idle intervals at any allocation from 1/15 to 8/8; there is no collapse point, and the partitioned monitor keeps 70\%--100\% of its hit-latency signal. Way partitioning alone is not a sufficient defense. \emph{Part~2.} The surviving signal is contention in the shared L1-to-LLC crossbar request layer and the LLC's shared response queue. In the simulated configuration, way partitioning plus fixed request time slots and per-domain LLC response queues passes the proposal's criterion at every allocation, and the monitor's probe log is byte-identical with an AES and an idle victim in all 24 tested configurations, at about 6\% AES cost. \emph{Part~3.} An unpartitioned 16-way monitor's cache-state signal follows a key-informed prediction, but at the matched depths of 1 and 8 ways neither arm shows cache-state dependence. At 8 ways, way partitioning does not remove a key-informed contention signal: the registered test still supports it, although the registered Pearson correlation falls from 0.44--0.46 to 0.06--0.08, and an exploratory rank correlation is similar in both arms. With the full defense the probe logs are byte-identical across the tested plaintext streams. These statements concern this simulated configuration and the tested inputs only, and any such evaluation must also verify that the measuring monitor does not interfere with itself.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}
