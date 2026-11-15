@@ -7,7 +7,10 @@ from summarize import numeric_blocks, security_statistics
 
 class SummaryTests(unittest.TestCase):
     def test_constant_latency_is_reported_without_inventing_p_values(self) -> None:
-        project = Path(__file__).resolve().parents[4]
+        # The project root is the nearest parent that holds the main analysis
+        # package (two levels up in a single checkout of the repository).
+        project = next(p for p in Path(__file__).resolve().parents
+                       if (p / "analysis" / "analyze_contention.py").is_file())
         result = security_statistics(project, [[10.0] * 256 for _ in range(64)], [0, 1] * 32, 1)
         self.assertIn("max_set_error", result)
         self.assertIn("hit_only_error", result)
