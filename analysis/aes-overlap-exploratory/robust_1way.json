@@ -1,0 +1,94 @@
+{
+ "e2-oc1-s1-n2000": {
+  "outlier_records_ge20": 1,
+  "outlier_windows": 1,
+  "outlier_windows_idx_first": [
+   0
+  ],
+  "outlier_sets": [
+   0
+  ],
+  "max_delay": 168,
+  "pearson_all": -0.01191253367777389,
+  "spearman_all": -0.04004464413153058,
+  "pearson_without_outlier_windows": -0.0031020105623873256,
+  "spearman_without_outlier_windows": -0.039368028408849974,
+  "slope_all": -0.04573962266274286,
+  "slope_se_all": 0.08589341636092751,
+  "resid_sd_all": 4.046360364385582,
+  "slope_clean": -0.004620110023210911,
+  "slope_se_clean": 0.03332866543622757,
+  "resid_sd_clean": 1.5699765973017534,
+  "windows_kept": 1999
+ },
+ "e2-oc1-s2-n2000": {
+  "outlier_records_ge20": 1,
+  "outlier_windows": 1,
+  "outlier_windows_idx_first": [
+   0
+  ],
+  "outlier_sets": [
+   0
+  ],
+  "max_delay": 168,
+  "pearson_all": -0.030001613617084498,
+  "spearman_all": -0.032454474664726674,
+  "pearson_without_outlier_windows": 0.003252050426399155,
+  "spearman_without_outlier_windows": -0.031038685309633662,
+  "slope_all": -0.11568179030334282,
+  "slope_se_all": 0.08622378912165936,
+  "resid_sd_all": 4.039507189201542,
+  "slope_clean": 0.004825341247914229,
+  "slope_se_clean": 0.03320316104996783,
+  "resid_sd_clean": 1.5546461928193718,
+  "windows_kept": 1999
+ },
+ "e2-ow1-s1-n2000": {
+  "outlier_records_ge20": 3,
+  "outlier_windows": 1,
+  "outlier_windows_idx_first": [
+   0
+  ],
+  "outlier_sets": [
+   0,
+   144,
+   145
+  ],
+  "max_delay": 168,
+  "pearson_all": -0.01202334827422712,
+  "spearman_all": -0.04004464413153058,
+  "pearson_without_outlier_windows": -0.0031020105623873256,
+  "spearman_without_outlier_windows": -0.039368028408849974,
+  "slope_all": -0.07531440082377241,
+  "slope_se_all": 0.14012752870794987,
+  "resid_sd_all": 6.601279843621165,
+  "slope_clean": -0.004620110023210911,
+  "slope_se_clean": 0.03332866543622757,
+  "resid_sd_clean": 1.5699765973017534,
+  "windows_kept": 1999
+ },
+ "e2-ow1-s2-n2000": {
+  "outlier_records_ge20": 3,
+  "outlier_windows": 1,
+  "outlier_windows_idx_first": [
+   0
+  ],
+  "outlier_sets": [
+   0,
+   144,
+   145
+  ],
+  "max_delay": 168,
+  "pearson_all": -0.03213749476356693,
+  "spearman_all": -0.032454474664726674,
+  "pearson_without_outlier_windows": 0.003252050426399155,
+  "spearman_without_outlier_windows": -0.031038685309633662,
+  "slope_all": -0.2023349190306665,
+  "slope_se_all": 0.14077861540907174,
+  "resid_sd_all": 6.595351872421171,
+  "slope_clean": 0.004825341247914229,
+  "slope_se_clean": 0.03320316104996783,
+  "resid_sd_clean": 1.5546461928193718,
+  "windows_kept": 1999
+ }
+}
