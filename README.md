@@ -716,7 +716,7 @@ The group's Overleaf project is the master copy of the paper text.
 | `scripts/` | runners: `run_sweep.sh` (Step 2), `run_repeated_contention_sweep_v3.py` (Step 3), `run_mechanism.py` (Step 4), `plot_defense_figure.py` |
 | `analysis/` | `analyze.py` (Step 2), `analyze_contention.py` + `summarize_sweep_v3.py` (Step 3), `summarize_mechanism.py` (Step 4), the circular-shift check and `aes-overlap-exploratory/` (Step 6). The v1/v2 modules are imported by the v3 code |
 | `tests/` | 70 unit tests for the main pipeline |
-| `docs/` | preregistrations for Step 3 and Step 4 |
+| `docs/` | preregistrations for Step 3 and Step 4; `COMMIT_ID_MAP.md` (old to new commit IDs) |
 | `results/<split>/`, `results/summary.csv`, `results/figures/` | Step 2 runs |
 | `results/updated run/sweep-v3/` | Step 3, the primary result (50 runs) |
 | `results/updated run/mech-*`, `guard-mx/` | Step 4 runs, guard, smoke run, summary and figures |
@@ -733,6 +733,10 @@ The group's Overleaf project is the master copy of the paper text.
   leaves out. In that study the monitor evicted its own probe lines, so its
   results were withdrawn. Also left out: earlier report and paper drafts.
 * The development history. The step-by-step commits are on the branches
-  `experiment/tdma-prototype` and `experiment/aes-leakage`. The commits the
-  paper cites for Part 3 (`2ccad2d`, `675c047`, `a3469eb`) are on
-  `experiment/aes-leakage`.
+  `experiment/tdma-prototype` and `experiment/aes-leakage`. Those branches
+  were rewritten on 2026-11-15 to remove co-author lines from commit
+  messages, which changed their commit IDs but no files. The commits the
+  paper cites for Part 3 as `675c047`, `a3469eb` and `2ccad2d` are now
+  `3ba043b`, `5c540f7` and `5aefe05` on `experiment/aes-leakage`.
+  [`docs/COMMIT_ID_MAP.md`](docs/COMMIT_ID_MAP.md) maps every old ID quoted
+  in the paper, the progress logs and the preregistrations to its new ID.
