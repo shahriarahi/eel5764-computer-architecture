@@ -50,13 +50,13 @@ Two locations, deliberately:
 
 | What | Where | Why |
 |---|---|---|
-| gem5 source and build (6 GB) | `~/eel5764/gem5` — **WSL's own disk** | Building across the Windows/WSL file boundary is very slow, and OneDrive would try to sync every build artifact |
-| Project files (configs, workloads, results, report) | `C:\Users\shahr\OneDrive\Documents\Fall 26\Computer Architecture` | Backed up by OneDrive; visible to both Windows and WSL |
+| gem5 source and build (6 GB) | `~/eel5764/gem5` — **WSL's own disk** | Building across the Windows/WSL file boundary is very slow |
+| Project files (configs, workloads, results, report) | `C:\Users\shahr\Documents\Fall 26\Computer Architecture` | Visible to both Windows and WSL; back up through the git remote |
 
 WSL sees the project folder as:
 
 ```
-/mnt/c/Users/shahr/OneDrive/Documents/Fall 26/Computer Architecture
+/mnt/c/Users/shahr/Documents/Fall 26/Computer Architecture
 ```
 
 **That path contains spaces.** Always quote it. Unquoted, the shell splits it
@@ -74,7 +74,7 @@ Or launch "Ubuntu 26.04" from the Start menu. Then set a shell variable you
 will reuse in every later step:
 
 ```bash
-export PROJ="/mnt/c/Users/shahr/OneDrive/Documents/Fall 26/Computer Architecture"
+export PROJ="/mnt/c/Users/shahr/Documents/Fall 26/Computer Architecture"
 ```
 
 This variable does not survive closing the terminal. If you open a new shell,
@@ -147,7 +147,7 @@ ln -sfn "$PROJ/gem5_ext" ~/eel5764/gem5_ext
 
 ```bash
 readlink -f ~/eel5764/gem5_ext
-# /mnt/c/Users/shahr/OneDrive/Documents/Fall 26/Computer Architecture/gem5_ext
+# /mnt/c/Users/shahr/Documents/Fall 26/Computer Architecture/gem5_ext
 ls ~/eel5764/gem5_ext
 # RequestorPartitionManager.py  SConscript
 # requestor_partition_manager.cc  requestor_partition_manager.hh
@@ -1181,7 +1181,7 @@ sudo apt-get update && sudo apt-get install -y scons python3-dev m4 \
   python3-numpy python3-matplotlib
 mkdir -p ~/eel5764 && cd ~/eel5764
 git clone --depth 1 --branch v25.1.0.1 https://github.com/gem5/gem5.git gem5
-export PROJ="/mnt/c/Users/shahr/OneDrive/Documents/Fall 26/Computer Architecture"
+export PROJ="/mnt/c/Users/shahr/Documents/Fall 26/Computer Architecture"
 ln -sfn "$PROJ/gem5_ext" ~/eel5764/gem5_ext
 cd ~/eel5764/gem5 && scons build/RISCV/gem5.opt -j14 EXTRAS=$HOME/eel5764/gem5_ext
 
